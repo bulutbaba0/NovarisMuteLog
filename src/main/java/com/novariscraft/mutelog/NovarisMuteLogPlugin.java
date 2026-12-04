@@ -22,7 +22,7 @@ import java.util.regex.Pattern;
 public class NovarisMuteLogPlugin extends JavaPlugin {
 
     private static final Pattern MC_USERNAME_PATTERN = Pattern.compile("\\b([A-Za-z0-9_]{3,16})\\b");
-    private static final Pattern COLOR_CODE_PATTERN = Pattern.compile("[§&][0-9A-FK-ORa-fk-orx]");
+    private static final Pattern COLOR_CODE_PATTERN = Pattern.compile("(\\u001B\\[[;\\d]*m|\\[[0-9;]*m|[§&][0-9A-FK-ORa-fk-orx])");
 
     private final Map<String, Long> recentLogs = new ConcurrentHashMap<>();
     private Log4jMuteAppender log4jAppender;
@@ -74,13 +74,13 @@ public class NovarisMuteLogPlugin extends JavaPlugin {
 
         List<String> keywords = getConfig().getStringList("mute-keywords");
         if (keywords.isEmpty()) {
-            keywords = List.of("muted", "susturuldu", "mute");
+            keywords = List.of("muted ", "susturuldu", "tarafından susturuldu");
         }
 
         String lowerCleaned = cleaned.toLowerCase();
         boolean matched = false;
         for (String kw : keywords) {
-            if (kw != null && !kw.isBlank() && lowerCleaned.contains(kw.toLowerCase().trim())) {
+            if (kw != null && !kw.isBlank() && lowerCleaned.contains(kw.toLowerCase())) {
                 matched = true;
                 break;
             }
@@ -109,7 +109,7 @@ public class NovarisMuteLogPlugin extends JavaPlugin {
 
     private void processPotentialMuteEvent(String playerName, String detail) {
         long now = System.currentTimeMillis();
-        long cooldownMs = Math.max(1, getConfig().getInt("cooldown-seconds", 3)) * 1000L;
+        long cooldownMs = Math.max(1, getConfig().getInt("cooldown-seconds", 5)) * 1000L;
         String dedupKey = (playerName + ":" + detail).toLowerCase();
 
         Long lastTime = recentLogs.get(dedupKey);
