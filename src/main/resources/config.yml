@@ -2,7 +2,7 @@ server-name: "Novaris Craft"
 webhook-url: ""
 embed-color-decimal: 65535
 mute-keywords:
-  - "muted"
+  - "muted "
   - "susturuldu"
-  - "mute"
-cooldown-seconds: 3
+  - "tarafından susturuldu"
+cooldown-seconds: 5
