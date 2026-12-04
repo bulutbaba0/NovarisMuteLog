@@ -1,3 +1,8 @@
 server-name: "Novaris Craft"
 webhook-url: ""
-embed-color-decimal: 65535 # #00FFFF buz mavisi
+embed-color-decimal: 65535
+mute-keywords:
+  - "muted"
+  - "susturuldu"
+  - "mute"
+cooldown-seconds: 3
