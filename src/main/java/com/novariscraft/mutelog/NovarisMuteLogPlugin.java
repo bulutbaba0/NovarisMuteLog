@@ -1,152 +1,134 @@
 package com.novariscraft.mutelog;
 
-import litebans.api.Database;
-import litebans.api.Entry;
-import litebans.api.Events;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
+import org.apache.logging.log4j.core.LogEvent;
+import org.apache.logging.log4j.core.appender.AbstractAppender;
+import org.apache.logging.log4j.core.config.Property;
 import org.bukkit.Bukkit;
-import org.bukkit.OfflinePlayer;
 import org.bukkit.plugin.java.JavaPlugin;
 
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
-import java.sql.PreparedStatement;
-import java.sql.ResultSet;
 import java.time.Instant;
-import java.util.UUID;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 public class NovarisMuteLogPlugin extends JavaPlugin {
 
-    private Events.Listener muteListener;
+    private static final Pattern MC_USERNAME_PATTERN = Pattern.compile("\\b([A-Za-z0-9_]{3,16})\\b");
+    private static final Pattern COLOR_CODE_PATTERN = Pattern.compile("[§&][0-9A-FK-ORa-fk-orx]");
+
+    private final Map<String, Long> recentLogs = new ConcurrentHashMap<>();
+    private Log4jMuteAppender log4jAppender;
 
     @Override
     public void onEnable() {
         saveDefaultConfig();
-
-        muteListener = new Events.Listener() {
-            @Override
-            public void entryAdded(Entry entry) {
-                if (entry == null || !"mute".equalsIgnoreCase(entry.getType())) {
-                    return;
-                }
-
-                String uuidStr = entry.getUuid();
-                String playerName = resolvePlayerName(uuidStr);
-                String staffName = (entry.getExecutorName() != null && !entry.getExecutorName().isBlank())
-                        ? entry.getExecutorName()
-                        : "Konsol / Otomatik";
-                String reason = (entry.getReason() != null && !entry.getReason().isBlank())
-                        ? entry.getReason()
-                        : "Sebep belirtilmedi";
-                String durationText = formatDuration(entry);
-
-                sendDiscordMuteWebhook(
-                        playerName,
-                        staffName,
-                        durationText,
-                        reason,
-                        entry.isIpban(),
-                        entry.isSilent()
-                );
-            }
-        };
-
-        Events.get().register(muteListener);
-        getLogger().info("NovarisMuteLog aktif edildi! LiteBans mute olaylari dinleniyor.");
+        registerConsoleAppender();
+        getLogger().info("NovarisMuteLog aktif edildi!");
     }
 
     @Override
     public void onDisable() {
-        if (muteListener != null) {
-            Events.get().unregister(muteListener);
-        }
+        unregisterConsoleAppender();
+        recentLogs.clear();
         getLogger().info("NovarisMuteLog kapatildi.");
     }
 
-    private String resolvePlayerName(String uuidStr) {
-        if (uuidStr == null || uuidStr.isBlank()) {
-            return "Bilinmiyor";
-        }
-
+    private void registerConsoleAppender() {
         try {
-            UUID uuid = UUID.fromString(uuidStr);
-            OfflinePlayer offlinePlayer = Bukkit.getOfflinePlayer(uuid);
-            if (offlinePlayer.getName() != null && !offlinePlayer.getName().isBlank()) {
-                return offlinePlayer.getName();
+            Logger rootLogger = LogManager.getRootLogger();
+            if (rootLogger instanceof org.apache.logging.log4j.core.Logger coreLogger) {
+                log4jAppender = new Log4jMuteAppender("NovarisMuteLogAppender");
+                log4jAppender.start();
+                coreLogger.addAppender(log4jAppender);
             }
-        } catch (IllegalArgumentException ignored) {
+        } catch (Exception e) {
+            getLogger().warning("Log4j dinleyicisi baglanamadi: " + e.getMessage());
         }
+    }
 
+    private void unregisterConsoleAppender() {
         try {
-            try (PreparedStatement st = Database.get().prepareStatement(
-                    "SELECT name FROM {history} WHERE uuid = ? ORDER BY date DESC LIMIT 1"
-            )) {
-                st.setString(1, uuidStr);
-                try (ResultSet rs = st.executeQuery()) {
-                    if (rs.next()) {
-                        String dbName = rs.getString("name");
-                        if (dbName != null && !dbName.isBlank()) {
-                            return dbName;
-                        }
-                    }
-                }
+            Logger rootLogger = LogManager.getRootLogger();
+            if (rootLogger instanceof org.apache.logging.log4j.core.Logger coreLogger && log4jAppender != null) {
+                coreLogger.removeAppender(log4jAppender);
+                log4jAppender.stop();
             }
         } catch (Exception ignored) {
         }
-
-        return uuidStr;
     }
 
-    private String formatDuration(Entry entry) {
-        if (entry.isPermanent()) {
-            return "Sınırsız";
+    private void handleRawMessage(String rawMessage) {
+        if (rawMessage == null || rawMessage.isBlank()) return;
+        if (rawMessage.contains("NovarisMuteLog")) return;
+
+        String cleaned = COLOR_CODE_PATTERN.matcher(rawMessage).replaceAll("").trim();
+        if (cleaned.isEmpty()) return;
+
+        List<String> keywords = getConfig().getStringList("mute-keywords");
+        if (keywords.isEmpty()) {
+            keywords = List.of("muted", "susturuldu", "mute");
         }
 
-        long remainingMillis = entry.getRemainingDuration();
-        if (remainingMillis <= 0 && entry.getUntil() > 0) {
-            remainingMillis = entry.getUntil() - System.currentTimeMillis();
+        String lowerCleaned = cleaned.toLowerCase();
+        boolean matched = false;
+        for (String kw : keywords) {
+            if (kw != null && !kw.isBlank() && lowerCleaned.contains(kw.toLowerCase().trim())) {
+                matched = true;
+                break;
+            }
         }
 
-        if (remainingMillis <= 0) {
-            return "Süreli";
+        if (!matched) return;
+        if (lowerCleaned.contains("unmute") || lowerCleaned.contains("açıldı") || lowerCleaned.contains("acildi")) {
+            return;
         }
 
-        long totalSeconds = remainingMillis / 1000;
-        long days = totalSeconds / 86400;
-        long hours = (totalSeconds % 86400) / 3600;
-        long minutes = (totalSeconds % 3600) / 60;
-        long seconds = totalSeconds % 60;
-
-        StringBuilder sb = new StringBuilder();
-        if (days > 0) sb.append(days).append("g ");
-        if (hours > 0) sb.append(hours).append("sa ");
-        if (minutes > 0) sb.append(minutes).append("dk ");
-        if (seconds > 0 || sb.length() == 0) sb.append(seconds).append("sn");
-
-        return sb.toString().trim();
+        String detectedPlayer = extractPlayerName(cleaned);
+        processPotentialMuteEvent(detectedPlayer, cleaned);
     }
 
-    private void sendDiscordMuteWebhook(
-            String playerName,
-            String staffName,
-            String duration,
-            String reason,
-            boolean ipMute,
-            boolean silent
-    ) {
+    private String extractPlayerName(String text) {
+        Matcher matcher = MC_USERNAME_PATTERN.matcher(text);
+        while (matcher.find()) {
+            String candidate = matcher.group(1);
+            String lower = candidate.toLowerCase();
+            if (!lower.equals("mute") && !lower.equals("muted") && !lower.equals("console") && !lower.equals("server")) {
+                return candidate;
+            }
+        }
+        return "Bilinmiyor";
+    }
+
+    private void processPotentialMuteEvent(String playerName, String detail) {
+        long now = System.currentTimeMillis();
+        long cooldownMs = Math.max(1, getConfig().getInt("cooldown-seconds", 3)) * 1000L;
+        String dedupKey = (playerName + ":" + detail).toLowerCase();
+
+        Long lastTime = recentLogs.get(dedupKey);
+        if (lastTime != null && (now - lastTime) < cooldownMs) {
+            return;
+        }
+        recentLogs.put(dedupKey, now);
+
+        sendDiscordMuteWebhook(playerName, detail);
+    }
+
+    private void sendDiscordMuteWebhook(String playerName, String detail) {
         String webhookUrl = getConfig().getString("webhook-url", "").trim();
         if (webhookUrl.isEmpty()) {
-            getLogger().warning("config.yml icinde webhook-url bos! Mute logu gonderilemedi.");
             return;
         }
 
         String serverName = getConfig().getString("server-name", "Novaris Craft");
         int color = getConfig().getInt("embed-color-decimal", 65535);
-        String typeLabel = ipMute ? "IP Mute" : "Standart Mute";
-        if (silent) {
-            typeLabel += " (Sessiz)";
-        }
 
         Bukkit.getScheduler().runTaskAsynchronously(this, () -> {
             HttpURLConnection conn = null;
@@ -160,22 +142,20 @@ public class NovarisMuteLogPlugin extends JavaPlugin {
                 conn.setReadTimeout(5000);
                 conn.setDoOutput(true);
 
+                String safeDetail = detail.length() > 900 ? detail.substring(0, 900) + "..." : detail;
+
                 String jsonPayload = String.format(
                         "{\"embeds\":[{\"title\":%s,\"color\":%d,\"fields\":[" +
                                 "{\"name\":\"Oyuncu\",\"value\":%s,\"inline\":true}," +
-                                "{\"name\":\"Yetkili\",\"value\":%s,\"inline\":true}," +
-                                "{\"name\":\"Süre\",\"value\":%s,\"inline\":true}," +
-                                "{\"name\":\"Tür\",\"value\":%s,\"inline\":true}," +
-                                "{\"name\":\"Sebep\",\"value\":%s,\"inline\":false}" +
+                                "{\"name\":\"Durum\",\"value\":%s,\"inline\":true}," +
+                                "{\"name\":\"Detay / Kayıt\",\"value\":%s,\"inline\":false}" +
                                 "],\"footer\":{\"text\":%s},\"timestamp\":\"%s\"}]}",
-                        escapeJson(serverName + " • LiteBans Mute Log"),
+                        escapeJson(serverName + " • Mute Log"),
                         color,
                         escapeJson("`" + playerName + "`"),
-                        escapeJson("`" + staffName + "`"),
-                        escapeJson("`" + duration + "`"),
-                        escapeJson("`" + typeLabel + "`"),
-                        escapeJson(reason),
-                        escapeJson(serverName + " • Moderasyon Kayıtları"),
+                        escapeJson("`Mute Algılandı`"),
+                        escapeJson("```" + safeDetail + "```"),
+                        escapeJson(serverName + " • Moderasyon Sistemi"),
                         Instant.now().toString()
                 );
 
@@ -217,5 +197,18 @@ public class NovarisMuteLogPlugin extends JavaPlugin {
         }
         sb.append("\"");
         return sb.toString();
+    }
+
+    private class Log4jMuteAppender extends AbstractAppender {
+        protected Log4jMuteAppender(String name) {
+            super(name, null, null, true, Property.EMPTY_ARRAY);
+        }
+
+        @Override
+        public void append(LogEvent event) {
+            if (event == null || event.getMessage() == null) return;
+            String formatted = event.getMessage().getFormattedMessage();
+            handleRawMessage(formatted);
+        }
     }
 }
