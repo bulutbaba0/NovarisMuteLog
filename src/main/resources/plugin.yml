@@ -2,6 +2,5 @@ name: NovarisMuteLog
 version: 1.2.0
 main: com.novariscraft.mutelog.NovarisMuteLogPlugin
 api-version: '1.21'
-depend: [LiteBans]
 author: Novaris Craft
-description: LiteBans mute olaylarini otomatik yakalayip Discord Webhook kanalina gonderir.
+description: LiteBans mute loglarini Discord Webhook kanalina gonderir.
